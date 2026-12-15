@@ -39,12 +39,16 @@ const DOT_R = 7;      // 점(반지름 5 + 테두리)을 덮지 않게 보는 �
  * — 잘리지 않고 겹치지 않는 자리 중 기본에 가장 가까운 것.
  * 그릴 때마다 픽셀로 다시 계산하므로 화면 크기·전체화면이 바뀌어도 맞음(같은 크기면 앞 계산을 그대로 씀).
  */
+/** 그래프 위에 겹쳐 놓은 HTML 범례(.in-legend)의 항목들 — 캔버스 좌표로 */
+function legendRects(chart) {
+  const cv = chart.canvas.getBoundingClientRect();
+  return [...(chart.canvas.parentElement?.querySelectorAll('.in-legend .li') ?? [])].map((e) => e.getBoundingClientRect())
+    .filter((r) => r.width > 0).map((r) => ({ x1: r.left - cv.left, x2: r.right - cv.left, y1: r.top - cv.top, y2: r.bottom - cv.top }));
+}
+
 function placeTrendLabels(chart, groups) {
   const { left, right, top, bottom } = chart.chartArea;
-  const cv = chart.canvas.getBoundingClientRect();
-  // 그래프 위에 겹쳐 놓은 HTML 범례(.in-legend)의 항목들 — 캔버스 좌표로
-  const legend = [...(chart.canvas.parentElement?.querySelectorAll('.in-legend .li') ?? [])].map((e) => e.getBoundingClientRect())
-    .filter((r) => r.width > 0).map((r) => ({ x1: r.left - cv.left, x2: r.right - cv.left, y1: r.top - cv.top, y2: r.bottom - cv.top }));
+  const legend = legendRects(chart);
   const key = [left, right, top, bottom, ...legend.flatMap((r) => [r.x1, r.y1, r.x2, r.y2])].map(Math.round).join(',');
   if (groups.cache?.key === key) return groups.cache.offs;
 
@@ -96,6 +100,30 @@ function placeTrendLabels(chart, groups) {
   });
   groups.cache = { key, offs };
   return offs;
+}
+
+/**
+ * 현재기후 이름표의 yAdjust — 그래프 안 범례(왼쪽 위)와 겹치면 범례 바로 아래로 내림.
+ * (현재기후 값이 그래프 위쪽 끝에 가까워 이름표가 범례 자리에 오는 경우, 예: 한파일수)
+ */
+function curLabelAdjust(chart, a, base) {
+  const sx = chart.scales.x;
+  const sy = chart.scales.y;
+  if (!sx || !sy) return base;
+  const g = chart.ctx;
+  g.save();
+  g.font = `${a.font.weight} ${a.font.size}px ${window.Chart.defaults.font.family}`;
+  const w = g.measureText(String(a.content[0])).width + a.padding.x * 2 + a.borderWidth * 2;
+  g.restore();
+  const h = a.font.size * 1.2 + a.padding.y * 2 + a.borderWidth * 2;
+  const px = sx.getPixelForValue(a.xValue);
+  const py = sy.getPixelForValue(a.yValue);
+  const x1 = a.position.x === 'end' ? px - w : px;
+  const y1 = (a.position.y === 'end' ? py - h : py) + base;
+  const hits = legendRects(chart).filter((r) => r.x1 < x1 + w && x1 < r.x2 && r.y1 < y1 + h && y1 < r.y2);
+  if (!hits.length) return base;
+  const below = Math.max(...hits.map((r) => r.y2)) + 4;   // 범례 아래로
+  return base + (below - y1);
 }
 
 /* ───────────── 그래프 구성 ───────────── */
@@ -286,6 +314,11 @@ function build(v) {
     if (ann.curLabel.position.y === 'end' && (curLabelY.min - range.min) / ySpan >= 0.075) {
       Object.assign(ann.curLabel, { yValue: curLabelY.min, position: { ...ann.curLabel.position, y: 'start' }, yAdjust: 7 });
     }
+  }
+  if (ann.curLabel) {
+    const cl = ann.curLabel;
+    const base = cl.yAdjust;
+    cl.yAdjust = (c) => curLabelAdjust(c.chart, cl, base);
   }
   // 추세선을 켜면 연도별 선(현재기후·시나리오)은 흐리게 — 추세가 먼저 눈에 들어오게
   if (s.periodBars && trendShown) {
